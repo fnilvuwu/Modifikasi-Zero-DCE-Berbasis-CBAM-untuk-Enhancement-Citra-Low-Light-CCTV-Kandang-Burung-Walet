@@ -215,6 +215,12 @@ Metrik test diambil dari output sel `model.val` di notebook (`split="test"`). Fo
 - **`ModuleNotFoundError` saat menjalankan Streamlit**
   Pastikan virtual environment sudah aktif dan jalankan `pip install -r requirements.txt`.
 
+- **`ImportError: libGL.so.1: cannot open shared object file` di Streamlit Cloud**
+  `ultralytics` memasang `opencv-python` (bukan headless) yang membutuhkan library sistem `libGL`. File `packages.txt` di root proyek sudah berisi `libgl1` dan `libglib2.0-0` agar Streamlit Cloud memasangnya saat build. Setelah menambahkan `packages.txt`, lakukan *Reboot app* / *Redeploy* agar dependensi sistem terpasang.
+
+- **`ModuleNotFoundError: No module named 'cv2'` di Streamlit Cloud**
+  Pastikan `requirements.txt` berisi `opencv-python-headless` dan framework sudah melakukan *Clear cache* lalu *Reboot app*.
+
 - **Model atau dataset tidak muncul**
   Periksa kembali nama folder `100 Epoch`, `200 Epoch`, dan `Dataset` serta keberadaan file `results.csv` di dalam folder run.
 

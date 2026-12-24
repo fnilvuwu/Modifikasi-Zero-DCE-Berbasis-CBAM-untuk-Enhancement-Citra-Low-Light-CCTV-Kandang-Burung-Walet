@@ -1,0 +1,13 @@
+train: ../train/images
+val: ../valid/images
+test: ../test/images
+
+nc: 1
+names: ['walet']
+
+roboflow:
+  workspace: murnis-workspace-zcb99
+  project: tesis_walet_murni
+  version: 4
+  license: CC BY 4.0
+  url: https://universe.roboflow.com/murnis-workspace-zcb99/tesis_walet_murni/dataset/4
