@@ -10,12 +10,29 @@ import streamlit as st
 
 ROOT = Path(__file__).resolve().parent
 EPOCH_DIRS = {"100 Epoch": ROOT / "100 Epoch", "200 Epoch": ROOT / "200 Epoch"}
+ZERODCE_CBAM_DATASET_DIR = ROOT / "Dataset" / "TESIS_WALET_MURNI-4_zerodce_cbam"
+if (ZERODCE_CBAM_DATASET_DIR / "content").exists():
+    ZERODCE_CBAM_DATASET_DIR = ZERODCE_CBAM_DATASET_DIR / "content"
 DATASET_DIRS = {
     "Original": ROOT / "Dataset" / "TESIS_WALET_MURNI-4_original",
     "Zero-DCE": ROOT / "Dataset" / "TESIS_WALET_MURNI-4_zerodce",
+    "Zero-DCE + CBAM": ZERODCE_CBAM_DATASET_DIR,
 }
-DATASET_ORDER = ["Original", "Zero-DCE"]
-SCENARIOS = ["Baseline", "CBAM", "Zero-DCE", "Zero-DCE + CBAM"]
+DATASET_ORDER = ["Original", "Zero-DCE", "Zero-DCE + CBAM"]
+SCENARIOS = [
+    "Baseline",
+    "CBAM",
+    "Zero-DCE",
+    "Zero-DCE + CBAM",
+    "Preprocess Zero-DCE + CBAM",
+]
+SCENARIO_DATASETS = {
+    "Baseline": "Original",
+    "CBAM": "Original",
+    "Zero-DCE": "Zero-DCE",
+    "Zero-DCE + CBAM": "Zero-DCE",
+    "Preprocess Zero-DCE + CBAM": "Zero-DCE + CBAM",
+}
 SPLITS = ["train", "valid", "test"]
 SPLIT_LABELS = {"train": "Train", "valid": "Valid", "test": "Test"}
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
@@ -31,8 +48,11 @@ st.set_page_config(
 
 def classify_scenario(text):
     lowered = text.lower().replace("zero-dce", "zero_dce").replace("zerodce", "zero_dce")
+    has_preprocess = "preprocess" in lowered
     has_zero_dce = "zero_dce" in lowered
     has_cbam = "cbam" in lowered
+    if has_preprocess and has_zero_dce and has_cbam:
+        return "Preprocess Zero-DCE + CBAM"
     if has_zero_dce and has_cbam:
         return "Zero-DCE + CBAM"
     if has_zero_dce:
@@ -64,7 +84,9 @@ def discover_models():
                 [
                     path
                     for path in run_dir.parent.iterdir()
-                    if path.is_dir() and path.name.lower().startswith("val")
+                    if path.is_dir()
+                    and path.name.lower().startswith("val")
+                    and any(path.iterdir())
                 ],
                 key=lambda path: (0 if path.name.lower() == "val" else 1, path.name),
             )
@@ -73,7 +95,7 @@ def discover_models():
                     "key": f"{epochs}:{scenario}",
                     "epochs": epochs,
                     "scenario": scenario,
-                    "dataset": "Original" if scenario in ("Baseline", "CBAM") else "Zero-DCE",
+                    "dataset": SCENARIO_DATASETS[scenario],
                     "run_dir": run_dir,
                     "results_csv": csv_path,
                     "weights_best": weights_dir / "best.pt",
@@ -141,8 +163,17 @@ TEST_METRICS_RE = re.compile(
     r"^\s*all\s+(\d+)\s+(\d+)\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)",
     re.MULTILINE,
 )
-TEST_SCAN_RE = re.compile(r"(TESIS_WALET_MURNI-4(?:_zerodce)?)[/\\]test")
-TEST_DATA_RE = re.compile(r"(TESIS_WALET_MURNI-4(?:_zerodce)?)[/\\]data\.yaml")
+TEST_SCAN_RE = re.compile(r"(TESIS_WALET_MURNI-4(?:_zerodce_cbam|_zerodce)?)[/\\]test")
+TEST_DATA_RE = re.compile(r"(TESIS_WALET_MURNI-4(?:_zerodce_cbam|_zerodce)?)[/\\]data\.yaml")
+
+
+def dataset_name_from_token(token):
+    lowered = token.lower()
+    if "zerodce_cbam" in lowered:
+        return "Zero-DCE + CBAM"
+    if "zerodce" in lowered:
+        return "Zero-DCE"
+    return "Original"
 
 
 @st.cache_data(show_spinner=False)
@@ -168,7 +199,7 @@ def parse_notebook_test_evals(notebook_path):
             continue
         images, instances, precision, recall, map50, map50_95 = matches[-1].groups()
         scan = TEST_SCAN_RE.search(combined) or TEST_DATA_RE.search(source)
-        dataset = "Zero-DCE" if scan and "zerodce" in scan.group(1).lower() else "Original"
+        dataset = dataset_name_from_token(scan.group(1)) if scan else "Original"
         evals.append(
             {
                 "dataset": dataset,
@@ -318,28 +349,30 @@ def dataset_split_stats(dataset, split):
 @st.cache_data(show_spinner=False)
 def pairing_stats(split):
     original = set(list_image_names("Original", split))
-    zerodce = set(list_image_names("Zero-DCE", split))
-    matched = sorted(original & zerodce)
-    compared = 0
-    identical = 0
-    for name in matched:
-        original_label = label_path("Original", split, name)
-        zerodce_label = label_path("Zero-DCE", split, name)
-        if original_label.exists() and zerodce_label.exists():
-            compared += 1
-            if original_label.read_text(encoding="utf-8", errors="replace").strip() == zerodce_label.read_text(
-                encoding="utf-8", errors="replace"
-            ).strip():
-                identical += 1
-    return {
-        "original": len(original),
-        "zerodce": len(zerodce),
-        "matched": len(matched),
-        "only_original": len(original - zerodce),
-        "only_zerodce": len(zerodce - original),
-        "labels_compared": compared,
-        "labels_identical": identical,
-    }
+    comparisons = {}
+    for dataset in DATASET_ORDER[1:]:
+        other = set(list_image_names(dataset, split))
+        matched = sorted(original & other)
+        compared = 0
+        identical = 0
+        for name in matched:
+            original_label = label_path("Original", split, name)
+            other_label = label_path(dataset, split, name)
+            if original_label.exists() and other_label.exists():
+                compared += 1
+                if original_label.read_text(encoding="utf-8", errors="replace").strip() == other_label.read_text(
+                    encoding="utf-8", errors="replace"
+                ).strip():
+                    identical += 1
+        comparisons[dataset] = {
+            "images": len(other),
+            "matched": len(matched),
+            "only_original": len(original - other),
+            "only_dataset": len(other - original),
+            "labels_compared": compared,
+            "labels_identical": identical,
+        }
+    return {"original": len(original), "comparisons": comparisons}
 
 
 def luminance_array(image):
@@ -638,23 +671,24 @@ def page_overview():
     }
     summary = build_summary(models) if models else pd.DataFrame()
 
-    top = st.columns(4)
+    top = st.columns(5)
     top[0].metric("Gambar Original", f"{dataset_totals['Original']:,}")
     top[1].metric("Gambar Zero-DCE", f"{dataset_totals['Zero-DCE']:,}")
-    top[2].metric(
+    top[2].metric("Gambar Zero-DCE + CBAM", f"{dataset_totals['Zero-DCE + CBAM']:,}")
+    top[3].metric(
         "Total model",
         f"{len(models)}",
-        help="4 skenario × 2 konfigurasi epoch",
+        help="5 skenario × 2 konfigurasi epoch",
     )
     if not summary.empty and "mAP50-95 (test)" in summary.columns and summary["mAP50-95 (test)"].notna().any():
         best_row = summary.loc[summary["mAP50-95 (test)"].idxmax()]
-        top[3].metric(
+        top[4].metric(
             "Test mAP50-95 terbaik",
             f"{best_row['mAP50-95 (test)']:.3f}",
             help=f"{best_row['Epoch']} Epoch · {best_row['Skenario']}",
         )
     else:
-        top[3].metric("Test mAP50-95 terbaik", "-")
+        top[4].metric("Test mAP50-95 terbaik", "-")
 
     st.subheader("Statistik Dataset")
     dataset_rows = []
@@ -673,7 +707,11 @@ def page_overview():
             )
     show_table(pd.DataFrame(dataset_rows), decimals=2)
     st.caption(
-        f"Total objek walet: Original {instances_totals['Original']:,} · Zero-DCE {instances_totals['Zero-DCE']:,} (anotasi identik)."
+        "Total objek walet: "
+        + " · ".join(
+            f"{dataset} {instances_totals[dataset]:,}" for dataset in DATASET_ORDER
+        )
+        + " (anotasi identik)."
     )
 
     if summary.empty:
@@ -727,7 +765,8 @@ def page_overview():
             "- **Baseline** — YOLO12n pada citra Original (tanpa enhancement).\n"
             "- **CBAM** — YOLO12n + CBAM pada citra Original.\n"
             "- **Zero-DCE** — YOLO12n pada citra hasil enhancement Zero-DCE.\n"
-            "- **Zero-DCE + CBAM** — YOLO12n + CBAM pada citra hasil enhancement Zero-DCE."
+            "- **Zero-DCE + CBAM** — YOLO12n + CBAM pada citra hasil enhancement Zero-DCE.\n"
+            "- **Preprocess Zero-DCE + CBAM** — YOLO12n pada citra hasil preprocessing Zero-DCE yang dimodifikasi CBAM."
         )
 
 
@@ -1193,23 +1232,51 @@ def page_model_detail():
 
 
 def page_dataset():
-    st.title("🖼️ Inspeksi Dataset: Original vs Zero-DCE")
+    st.title("🖼️ Inspeksi Dataset: Original, Zero-DCE, Zero-DCE + CBAM")
     st.caption(
-        "Membandingkan citra CCTV inframerah original dengan citra hasil enhancement Zero-DCE. Anotasi bounding box walet identik untuk kedua dataset."
+        "Membandingkan citra CCTV inframerah original dengan citra hasil enhancement Zero-DCE dan Zero-DCE + CBAM. Anotasi bounding box walet identik untuk ketiga dataset."
     )
 
     pairing = {split: pairing_stats(split) for split in SPLITS}
     total_original = sum(pairing[split]["original"] for split in SPLITS)
-    total_zerodce = sum(pairing[split]["zerodce"] for split in SPLITS)
-    total_matched = sum(pairing[split]["matched"] for split in SPLITS)
-    total_compared = sum(pairing[split]["labels_compared"] for split in SPLITS)
-    total_identical = sum(pairing[split]["labels_identical"] for split in SPLITS)
+    total_images = {
+        dataset: sum(pairing[split]["comparisons"][dataset]["images"] for split in SPLITS)
+        for dataset in DATASET_ORDER[1:]
+    }
+    total_matched = {
+        dataset: sum(pairing[split]["comparisons"][dataset]["matched"] for split in SPLITS)
+        for dataset in DATASET_ORDER[1:]
+    }
+    total_compared = {
+        dataset: sum(
+            pairing[split]["comparisons"][dataset]["labels_compared"] for split in SPLITS
+        )
+        for dataset in DATASET_ORDER[1:]
+    }
+    total_identical = {
+        dataset: sum(
+            pairing[split]["comparisons"][dataset]["labels_identical"] for split in SPLITS
+        )
+        for dataset in DATASET_ORDER[1:]
+    }
 
-    cards = st.columns(4)
+    cards = st.columns(5)
     cards[0].metric("Gambar Original", f"{total_original:,}")
-    cards[1].metric("Gambar Zero-DCE", f"{total_zerodce:,}")
-    cards[2].metric("Pasangan nama cocok", f"{total_matched:,}")
-    cards[3].metric("Anotasi identik", f"{total_identical:,}/{total_compared:,}")
+    cards[1].metric("Gambar Zero-DCE", f"{total_images['Zero-DCE']:,}")
+    cards[2].metric("Gambar Zero-DCE + CBAM", f"{total_images['Zero-DCE + CBAM']:,}")
+    cards[3].metric(
+        "Pasangan nama cocok",
+        " / ".join(f"{total_matched[dataset]:,}" for dataset in DATASET_ORDER[1:]),
+        help="Original ↔ Zero-DCE / Original ↔ Zero-DCE + CBAM",
+    )
+    cards[4].metric(
+        "Anotasi identik",
+        " / ".join(
+            f"{total_identical[dataset]:,}/{total_compared[dataset]:,}"
+            for dataset in DATASET_ORDER[1:]
+        ),
+        help="Zero-DCE / Zero-DCE + CBAM",
+    )
 
     tab_stats, tab_compare, tab_labels = st.tabs(
         ["📋 Statistik Dataset", "🔍 Perbandingan Gambar", "🏷️ Anotasi"]
@@ -1239,17 +1306,19 @@ def page_dataset():
         pair_rows = []
         for split in SPLITS:
             stats = pairing[split]
-            pair_rows.append(
-                {
-                    "Split": SPLIT_LABELS[split],
-                    "Original": stats["original"],
-                    "Zero-DCE": stats["zerodce"],
-                    "Nama cocok": stats["matched"],
-                    "Hanya Original": stats["only_original"],
-                    "Hanya Zero-DCE": stats["only_zerodce"],
-                    "Label identik": f"{stats['labels_identical']}/{stats['labels_compared']}",
-                }
-            )
+            for dataset, comparison in stats["comparisons"].items():
+                pair_rows.append(
+                    {
+                        "Split": SPLIT_LABELS[split],
+                        "Dataset pembanding": dataset,
+                        "Gambar Original": stats["original"],
+                        "Gambar pembanding": comparison["images"],
+                        "Nama cocok": comparison["matched"],
+                        "Hanya Original": comparison["only_original"],
+                        "Hanya pembanding": comparison["only_dataset"],
+                        "Label identik": f"{comparison['labels_identical']}/{comparison['labels_compared']}",
+                    }
+                )
         st.dataframe(pd.DataFrame(pair_rows), hide_index=True, use_container_width=True)
 
         st.markdown("**Analisis kualitas citra (luminansi)**")
@@ -1270,10 +1339,12 @@ def page_dataset():
                 value=60,
                 step=10,
             )
-        original_stats = dataset_image_stats("Original", quality_split, sample_size)
-        zerodce_stats = dataset_image_stats("Zero-DCE", quality_split, sample_size)
+        quality_stats = {
+            dataset: dataset_image_stats(dataset, quality_split, sample_size)
+            for dataset in DATASET_ORDER
+        }
         quality_rows = []
-        for name, stats in (("Original", original_stats), ("Zero-DCE", zerodce_stats)):
+        for name, stats in quality_stats.items():
             quality_rows.append(
                 {
                     "Dataset": name,
@@ -1292,8 +1363,8 @@ def page_dataset():
             brightness_df = pd.DataFrame(
                 {
                     "Rata-rata kecerahan": [
-                        original_stats["mean_brightness"],
-                        zerodce_stats["mean_brightness"],
+                        quality_stats[dataset]["mean_brightness"]
+                        for dataset in DATASET_ORDER
                     ]
                 },
                 index=DATASET_ORDER,
@@ -1304,8 +1375,8 @@ def page_dataset():
         with result_columns[1]:
             hist_df = pd.DataFrame(
                 {
-                    "Original": original_stats["hist"],
-                    "Zero-DCE": zerodce_stats["hist"],
+                    dataset: quality_stats[dataset]["hist"]
+                    for dataset in DATASET_ORDER
                 },
                 index=list(HIST_CENTERS),
             )
@@ -1340,68 +1411,69 @@ def page_dataset():
                 key="compare_file",
             )
             show_boxes = st.checkbox("Tampilkan bounding box anotasi walet", value=False)
-            original_file = image_path("Original", split, name)
-            zerodce_file = image_path("Zero-DCE", split, name)
-            if not original_file.exists() or not zerodce_file.exists():
-                st.warning("Pasangan gambar tidak lengkap untuk nama file ini.")
+            available = [
+                dataset
+                for dataset in DATASET_ORDER
+                if image_path(dataset, split, name).exists()
+            ]
+            if not available:
+                st.warning("Gambar tidak ditemukan untuk nama file ini.")
             else:
-                original_image = Image.open(original_file).convert("RGB")
-                zerodce_image = Image.open(zerodce_file).convert("RGB")
-                labels = read_yolo_labels(label_path("Original", split, name))
-                display_original = (
-                    draw_yolo_overlay(original_image, labels) if show_boxes else original_image
+                images = {
+                    dataset: Image.open(image_path(dataset, split, name)).convert("RGB")
+                    for dataset in available
+                }
+                labels = (
+                    read_yolo_labels(label_path("Original", split, name))
+                    if "Original" in images
+                    else []
                 )
-                display_zerodce = (
-                    draw_yolo_overlay(zerodce_image, labels) if show_boxes else zerodce_image
-                )
-                image_columns = st.columns(2)
-                with image_columns[0]:
-                    st.image(
-                        display_original,
-                        caption=f"Original — {name}",
-                        use_container_width=True,
+                image_columns = st.columns(len(available))
+                for column, dataset in zip(image_columns, available):
+                    display = (
+                        draw_yolo_overlay(images[dataset], labels)
+                        if show_boxes
+                        else images[dataset]
                     )
-                with image_columns[1]:
-                    st.image(
-                        display_zerodce,
-                        caption=f"Zero-DCE — {name}",
-                        use_container_width=True,
+                    with column:
+                        st.image(
+                            display,
+                            caption=f"{dataset} — {name}",
+                            use_container_width=True,
+                        )
+                metrics = {
+                    dataset: luminance_stats_from_image(image)
+                    for dataset, image in images.items()
+                }
+                original_metrics = metrics.get("Original")
+                metric_rows = []
+                for label, key in (
+                    ("Rata-rata kecerahan", "mean"),
+                    ("Kontras (std)", "contrast"),
+                    ("Entropi", "entropy"),
+                ):
+                    row = {"Metrik": label}
+                    for dataset in available:
+                        row[dataset] = f"{metrics[dataset][key]:.2f}"
+                    if original_metrics is not None:
+                        for dataset in available:
+                            if dataset == "Original":
+                                continue
+                            row[f"Δ {dataset}"] = (
+                                f"{metrics[dataset][key] - original_metrics[key]:+.2f}"
+                            )
+                    metric_rows.append(row)
+                label_row = {"Metrik": "Jumlah objek (label)"}
+                for dataset in available:
+                    label_row[dataset] = str(len(labels))
+                metric_rows.append(label_row)
+                resolution_row = {"Metrik": "Resolusi"}
+                for dataset in available:
+                    resolution_row[dataset] = (
+                        f"{metrics[dataset]['width']}×{metrics[dataset]['height']}"
                     )
-                original_metrics = luminance_stats_from_image(original_image)
-                zerodce_metrics = luminance_stats_from_image(zerodce_image)
-                pair_rows = [
-                    {
-                        "Metrik": "Rata-rata kecerahan",
-                        "Original": f"{original_metrics['mean']:.2f}",
-                        "Zero-DCE": f"{zerodce_metrics['mean']:.2f}",
-                        "Selisih": f"{zerodce_metrics['mean'] - original_metrics['mean']:+.2f}",
-                    },
-                    {
-                        "Metrik": "Kontras (std)",
-                        "Original": f"{original_metrics['contrast']:.2f}",
-                        "Zero-DCE": f"{zerodce_metrics['contrast']:.2f}",
-                        "Selisih": f"{zerodce_metrics['contrast'] - original_metrics['contrast']:+.2f}",
-                    },
-                    {
-                        "Metrik": "Entropi",
-                        "Original": f"{original_metrics['entropy']:.2f}",
-                        "Zero-DCE": f"{zerodce_metrics['entropy']:.2f}",
-                        "Selisih": f"{zerodce_metrics['entropy'] - original_metrics['entropy']:+.2f}",
-                    },
-                    {
-                        "Metrik": "Jumlah objek (label)",
-                        "Original": str(len(labels)),
-                        "Zero-DCE": str(len(labels)),
-                        "Selisih": "0",
-                    },
-                    {
-                        "Metrik": "Resolusi",
-                        "Original": f"{original_metrics['width']}×{original_metrics['height']}",
-                        "Zero-DCE": f"{zerodce_metrics['width']}×{zerodce_metrics['height']}",
-                        "Selisih": "-",
-                    },
-                ]
-                st.dataframe(pd.DataFrame(pair_rows), hide_index=True, use_container_width=True)
+                metric_rows.append(resolution_row)
+                st.dataframe(pd.DataFrame(metric_rows), hide_index=True, use_container_width=True)
 
     with tab_labels:
         st.caption("Format label YOLO: `class cx cy w h` (ternormalisasi 0–1), 1 kelas: `walet`.")
@@ -1424,9 +1496,13 @@ def page_dataset():
         info_columns[1].metric("Objek walet", f"{stats['instances']:,}")
         info_columns[2].metric("Rata-rata objek/gambar", f"{stats['avg_objects']:.2f}")
         info_columns[3].metric("Maks objek/gambar", f"{stats['max_objects']:,}")
+        identical_text = " · ".join(
+            f"Original vs {dataset}: {pairing[split]['comparisons'][dataset]['labels_identical']}/"
+            f"{pairing[split]['comparisons'][dataset]['labels_compared']}"
+            for dataset in DATASET_ORDER[1:]
+        )
         st.caption(
-            f"Label Original vs Zero-DCE identik pada {pairing[split]['labels_identical']}/{pairing[split]['labels_compared']} "
-            f"pasangan gambar di split {SPLIT_LABELS[split]}."
+            f"Label identik di split {SPLIT_LABELS[split]} — {identical_text}."
         )
 
 
